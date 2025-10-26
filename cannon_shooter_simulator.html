@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>放物運動シミュレーター (逆再生機能付き)</title>
+    <!-- Tailwind CSS CDNの読み込み -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* グローバルフォント設定 */
+        :root {
+            font-family: 'Inter', sans-serif;
+        }
+
+        /* カスタムスタイル: Canvasを中央に配置し、背景を設定 */
+        #gameCanvas {
+            display: block;
+            background: #E5F3FF; /* 明るい空色 */
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+            border-radius: 12px;
+            margin: 0 auto;
+            touch-action: none;
+            border: 1px solid #ccc;
+        }
+
+        /* スライダーの見た目をカスタマイズ */
+        input[type=range] {
+            -webkit-appearance: none;
+            width: 100%;
+            height: 8px;
+            background: #d3d3d3;
+            outline: none;
+            opacity: 0.7;
+            transition: opacity .15s;
+            border-radius: 4px;
+        }
+
+        input[type=range]:hover {
+            opacity: 1;
+        }
+
+        input[type=range]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            background: #EF4444; /* 赤 */
+            cursor: pointer;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+        }
+
+        input[type=range]::-moz-range-thumb {
+            width: 20px;
+            height: 20px;
+            border-radius: 50%;
+            background: #EF4444;
+            cursor: pointer;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
+        }
+    </style>
+    <script>
+        // Game Logic and Drawing
+        window.onload = function() {
+            const canvas = document.getElementById('gameCanvas');
+            const ctx = canvas.getContext('2d');
+
+            // UI Elements
+            const angleInput = document.getElementById('angleInput');
+            const angleValueSpan = document.getElementById('angleValue');
+            const resetButton = document.getElementById('resetButton'); // fireButtonをリネーム
+            const toggleButton = document.getElementById('toggleButton');
+            const reverseButton = document.getElementById('reverseButton'); // New button for reverse
+            const timeSlider = document.getElementById('timeSlider');
+            const timeValueSpan = document.getElementById('timeValue');
+
+            // Game Constants
+            const GRAVITY = 9.8; // m/s^2
+            const SCALE = 3;     // Pixels per meter
+            const FIXED_VELOCITY = 50; // Initial velocity fixed at 50 m/s
+            const MAX_ANGLE = 90;
+            const MIN_ANGLE = 15;
+            const CANVAS_HEIGHT = 450;
+            const CANVAS_WIDTH = 700;
+            const SHIP_ICON_SIZE = 30; // Size of the SVG ship icon
+
+            // Coordinate System Setup
+            // Origin (0,0) is at the bottom-left of the coordinate plane
+            const ORIGIN_X = 50;
+            const ORIGIN_Y = CANVAS_HEIGHT - 50; // Y-axis starts from bottom
+
+            // Game State
+            let cannonAngle = 45; // degrees
+            let simulationTime = 0; // seconds
+            let animationFrameId = null;
+            let isPaused = true;
+            let animationDirection = 1; // 1: Forward (再生), -1: Reverse (逆再生)
+            let timeOfFlight = 0; // The time when the projectile hits the ground (y=0)
+            let maxTrajectoryTime = 10; // Max time for simulation
+
+            // Trajectory History (for drawing the path)
+            let trajectoryPoints = [];
+
+            // Projectile Object (only needs angle and time for calculation)
+            const projectile = {
+                x: 0,
+                y: 0,
+                radius: 5
+            };
+            
+            // ------------------------------------------
+            // Utility Functions
+            // ------------------------------------------
+
+            function degToRad(degrees) {
+                return degrees * (Math.PI / 180);
+            }
+
+            // Convert physical coordinates (meters) to canvas coordinates (pixels)
+            function toCanvasX(metersX) {
+                return ORIGIN_X + metersX * SCALE;
+            }
+
+            // Convert physical coordinates (meters) to canvas coordinates (pixels)
+            function toCanvasY(metersY) {
+                // Since canvas Y increases downwards, we subtract from the origin Y
+                return ORIGIN_Y - metersY * SCALE;
+            }
+
+            // Calculate projectile position at time 't' (in meters)
+            function calculatePosition(t, angleRad, V0) {
+                // Initial position is (0, 0) in meters from the cannon
+                const x = V0 * Math.cos(angleRad) * t;
+                const y = V0 * Math.sin(angleRad) * t - 0.5 * GRAVITY * t * t;
+                return { x, y };
+            }
+
+            // ------------------------------------------
+            // Physics and Trajectory Calculation
+            // ------------------------------------------
+
+            function calculateTrajectory() {
+                const V0 = FIXED_VELOCITY;
+                const rad = degToRad(cannonAngle);
+                trajectoryPoints = [];
+                
+                // Time of flight (T) when projectile hits y=0
+                // T = (2 * V0 * sin(theta)) / G
+                timeOfFlight = (2 * V0 * Math.sin(rad)) / GRAVITY;
+                if (cannonAngle === 90) { // Special case for vertical shot
+                    timeOfFlight = (2 * V0) / GRAVITY;
+                }
+                
+                // Max simulation time is the time of flight
+                maxTrajectoryTime = timeOfFlight; 
+                
+                // Update time slider maximum
+                timeSlider.max = maxTrajectoryTime.toFixed(2);
+
+                const step = 0.05; // Time step in seconds
+                for (let t = 0; t <= maxTrajectoryTime; t += step) {
+                    const pos = calculatePosition(t, rad, V0);
+                    // Only log points that are visible (y >= 0)
+                    if (pos.y >= -1.0) { // Allow slight overshoot for clean end
+                        trajectoryPoints.push(pos);
+                    } else {
+                        break;
+                    }
+                }
+            }
+
+            function updateProjectilePosition() {
+                const V0 = FIXED_VELOCITY;
+                const rad = degToRad(cannonAngle);
+                
+                const pos = calculatePosition(simulationTime, rad, V0);
+                
+                // Update global projectile object (in canvas coordinates)
+                projectile.x = toCanvasX(pos.x);
+                projectile.y = toCanvasY(pos.y);
+            }
+
+            // ------------------------------------------
+            // Drawing Functions
+            // ------------------------------------------
+
+            function drawCoordinateSystem() {
+                // X and Y Axes (Ground/Reference)
+                ctx.strokeStyle = '#333';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                // X-axis (from origin to canvas edge)
+                ctx.moveTo(ORIGIN_X, ORIGIN_Y);
+                ctx.lineTo(CANVAS_WIDTH - 20, ORIGIN_Y);
+                // Y-axis (from origin to canvas edge)
+                ctx.moveTo(ORIGIN_X, ORIGIN_Y);
+                ctx.lineTo(ORIGIN_X, 20);
+                ctx.stroke();
+
+                // Axis Labels
+                ctx.fillStyle = '#333';
+                ctx.font = '14px Inter';
+                ctx.textAlign = 'center';
+                ctx.fillText('X (m)', CANVAS_WIDTH - 40, ORIGIN_Y + 20);
+                ctx.textAlign = 'right';
+                ctx.fillText('Y (m)', ORIGIN_X, 15);
+                ctx.textAlign = 'center';
+                ctx.fillText('(0, 0)', ORIGIN_X, ORIGIN_Y + 20);
+                
+                // Ticks (Example)
+                for (let i = 50; i <= (CANVAS_WIDTH - ORIGIN_X - 20) / SCALE; i += 50) {
+                    const cx = toCanvasX(i);
+                    ctx.beginPath();
+                    ctx.moveTo(cx, ORIGIN_Y - 5);
+                    ctx.lineTo(cx, ORIGIN_Y + 5);
+                    ctx.stroke();
+                    ctx.fillText(i, cx, ORIGIN_Y + 20);
+                }
+            }
+
+            function drawCannon(angle) {
+                // 1. Cannon Body (Replaced by SVG)
+                // Draw a simple placeholder for the base
+                ctx.fillStyle = '#654321';
+                ctx.beginPath();
+                ctx.arc(ORIGIN_X, ORIGIN_Y, 10, 0, 2 * Math.PI);
+                ctx.fill();
+
+                // 2. Cannon Barrel (Still needed for trajectory visualization)
+                const length = 20; // Cannon barrel length (pixels)
+                const rad = degToRad(angle);
+                ctx.strokeStyle = '#4A5568';
+                ctx.lineWidth = 10;
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                ctx.moveTo(ORIGIN_X, ORIGIN_Y);
+                const endX = ORIGIN_X + length * Math.cos(rad);
+                const endY = ORIGIN_Y - length * Math.sin(rad);
+                ctx.lineTo(endX, endY);
+                ctx.stroke();
+
+                // 3. SVG Cannon Icon (Placeholder for detailed visualization)
+                // Draw a simple SVG image overlay (since we cannot easily use DOM elements on canvas)
+                ctx.fillStyle = '#888888';
+                ctx.font = '24px Inter';
+                ctx.textAlign = 'center';
+                ctx.fillText('💣', ORIGIN_X, ORIGIN_Y - 15); // Bomb/Cannon icon
+            }
+
+            function drawTarget(timeOfFlight) {
+                if (timeOfFlight <= 0) return;
+                
+                const V0 = FIXED_VELOCITY;
+                const rad = degToRad(cannonAngle);
+
+                // Calculate where the projectile lands (x distance)
+                const landingX_m = V0 * Math.cos(rad) * timeOfFlight;
+                const targetCanvasX = toCanvasX(landingX_m);
+                const targetCanvasY = ORIGIN_Y;
+
+                // Ship Icon (using emoji/simple text as SVG drawing is complex on Canvas)
+                const icon = '🚢';
+                ctx.font = `${SHIP_ICON_SIZE}px sans-serif`;
+                ctx.textAlign = 'center';
+                // Adjust position so the ship rests on the X-axis
+                ctx.fillText(icon, targetCanvasX, targetCanvasY);
+            }
+
+            function drawTrajectory() {
+                // Draw past trajectory (path)
+                ctx.strokeStyle = '#2563EB'; // Blue for trajectory
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                
+                // Start from the cannon mouth
+                const rad = degToRad(cannonAngle);
+                const startX = ORIGIN_X + 25 * Math.cos(rad);
+                const startY = ORIGIN_Y - 25 * Math.sin(rad);
+                ctx.moveTo(startX, startY);
+
+                let pointsToDraw = trajectoryPoints;
+
+                // Find the index corresponding to the current simulation time
+                const currentTimeIndex = Math.round(simulationTime / 0.05);
+
+                for (let i = 0; i < pointsToDraw.length; i++) {
+                    const p = pointsToDraw[i];
+                    const px = toCanvasX(p.x);
+                    const py = toCanvasY(p.y);
+
+                    // Draw path up to the current time index
+                    if (i <= currentTimeIndex) {
+                        ctx.lineTo(px, py);
+                    }
+                }
+                ctx.stroke();
+            }
+
+            function drawProjectile(p) {
+                // Ensure projectile is visible
+                const y_m_current = (ORIGIN_Y - p.y) / SCALE;
+                if (y_m_current < 0) return; // Hide if below ground
+
+                // 1. Line connecting Cannon Mouth to Projectile
+                ctx.strokeStyle = '#991B1B'; // Dark Red
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                const rad = degToRad(cannonAngle);
+                const cannonMouthX = ORIGIN_X + 25 * Math.cos(rad);
+                const cannonMouthY = ORIGIN_Y - 25 * Math.sin(rad);
+                ctx.moveTo(cannonMouthX, cannonMouthY);
+                ctx.lineTo(p.x, p.y);
+                ctx.stroke();
+
+                // 2. Projectile Altitude Line (Dashed)
+                ctx.strokeStyle = '#374151'; // Dark Grey
+                ctx.setLineDash([5, 5]); // Dashed line
+                ctx.beginPath();
+                ctx.moveTo(p.x, p.y);
+                ctx.lineTo(p.x, ORIGIN_Y); // Vertical line to X-axis
+                ctx.stroke();
+
+                // 3. Horizontal Distance Line (X-axis)
+                ctx.strokeStyle = '#059669'; // Green
+                ctx.setLineDash([]); // Solid line
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(ORIGIN_X, ORIGIN_Y);
+                ctx.lineTo(p.x, ORIGIN_Y);
+                ctx.stroke();
+
+                // 4. Projectile Ball
+                ctx.fillStyle = '#000000';
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.radius, 0, 2 * Math.PI);
+                ctx.fill();
+
+                // 5. Position Annotations
+                ctx.fillStyle = '#000';
+                ctx.font = '12px Inter';
+                ctx.textAlign = 'left';
+                const x_m = (p.x - ORIGIN_X) / SCALE;
+                const y_m = (ORIGIN_Y - p.y) / SCALE;
+                ctx.fillText(`(X: ${x_m.toFixed(1)}m, Y: ${y_m.toFixed(1)}m)`, p.x + 8, p.y - 8);
+                
+                // Reset dashed line settings
+                ctx.setLineDash([]);
+            }
+
+            function draw() {
+                // Clear screen
+                ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+                // Draw Ground/Sea (below X-axis line)
+                ctx.fillStyle = '#78909C'; // Grey/Ground
+                ctx.fillRect(0, ORIGIN_Y, CANVAS_WIDTH, CANVAS_HEIGHT - ORIGIN_Y);
+                
+                // 座標系を描画
+                drawCoordinateSystem();
+
+                // ターゲット（船）を描画
+                drawTarget(timeOfFlight); 
+
+                // 軌跡を描画
+                drawTrajectory();
+
+                // 砲弾を描画
+                updateProjectilePosition();
+                drawProjectile(projectile);
+
+                // 大砲を描画 (イラストを重ねるため最後に描画)
+                drawCannon(cannonAngle);
+            }
+
+            // ------------------------------------------
+            // Game Loop and Control
+            // ------------------------------------------
+
+            function gameLoop(timestamp) {
+                if (!isPaused) {
+                    const dt = animationDirection * (1 / 60); // Direction controls sign
+                    simulationTime += dt;
+                    
+                    // Boundary check (Stop at 0s or maxTrajectoryTime)
+                    if (simulationTime < 0) {
+                        simulationTime = 0;
+                        isPaused = true;
+                        updateToggleButton();
+                    } else if (simulationTime > maxTrajectoryTime) {
+                        simulationTime = maxTrajectoryTime;
+                        isPaused = true;
+                        updateToggleButton();
+                    }
+                    
+                    // Update slider and display value
+                    timeSlider.value = simulationTime;
+                    timeValueSpan.textContent = simulationTime.toFixed(2);
+                }
+
+                draw();
+
+                animationFrameId = requestAnimationFrame(gameLoop);
+            }
+
+            function resetSimulation() {
+                isPaused = true;
+                simulationTime = 0;
+                animationDirection = 1; // Reset to forward
+                updateToggleButton();
+                updateReverseButton();
+                
+                // Recalculate trajectory and max time
+                calculateTrajectory(); 
+                
+                // Reset slider range
+                timeSlider.max = maxTrajectoryTime.toFixed(2);
+                timeSlider.value = 0;
+                timeValueSpan.textContent = "0.00";
+            }
+            
+            function toggleAnimation() {
+                isPaused = !isPaused;
+                updateToggleButton();
+            }
+            
+            function toggleDirection() {
+                animationDirection *= -1; // Flip direction
+                updateReverseButton();
+                // If paused, just change direction. If playing, start/continue playing in new direction.
+                if (isPaused) {
+                    isPaused = false;
+                    updateToggleButton();
+                }
+            }
+
+            function updateToggleButton() {
+                const text = isPaused ? '▶️ 再生' : '⏸ 一時停止';
+                toggleButton.textContent = text;
+                toggleButton.classList.toggle('bg-green-600', isPaused);
+                toggleButton.classList.toggle('hover:bg-green-700', isPaused);
+                toggleButton.classList.toggle('bg-yellow-600', !isPaused);
+                toggleButton.classList.toggle('hover:bg-yellow-700', !isPaused);
+            }
+
+            function updateReverseButton() {
+                const text = animationDirection === 1 ? '順再生' : '⏪ 逆再生';
+                reverseButton.textContent = text;
+                reverseButton.classList.toggle('bg-blue-600', animationDirection === 1);
+                reverseButton.classList.toggle('bg-purple-600', animationDirection === -1);
+                reverseButton.classList.toggle('hover:bg-blue-700', animationDirection === 1);
+                reverseButton.classList.toggle('hover:bg-purple-700', animationDirection === -1);
+            }
+            
+            // ------------------------------------------
+            // Initialization
+            // ------------------------------------------
+
+            function initGame() {
+                canvas.width = CANVAS_WIDTH;
+                canvas.height = CANVAS_HEIGHT;
+                
+                // Initial calculation and UI update
+                calculateTrajectory();
+                angleValueSpan.textContent = `${cannonAngle}°`;
+                updateReverseButton(); // Set initial button state
+                
+                // Event Listeners
+                angleInput.addEventListener('input', (e) => {
+                    cannonAngle = parseInt(e.target.value);
+                    angleValueSpan.textContent = `${cannonAngle}°`;
+                    resetSimulation(); // Recalculate trajectory and reset time
+                });
+
+                resetButton.addEventListener('click', resetSimulation); 
+                toggleButton.addEventListener('click', toggleAnimation);
+                reverseButton.addEventListener('click', toggleDirection);
+
+                timeSlider.addEventListener('input', (e) => {
+                    // When user moves slider, pause the animation and update time
+                    isPaused = true;
+                    updateToggleButton();
+                    simulationTime = parseFloat(e.target.value);
+                    timeValueSpan.textContent = simulationTime.toFixed(2);
+                });
+
+                // Start the main loop
+                gameLoop(0);
+            }
+
+            initGame();
+        };
+    </script>
+</head>
+<body class="bg-gray-100 min-h-screen p-4 sm:p-8 flex items-start justify-center">
+    
+    <div class="w-full max-w-4xl bg-white rounded-xl shadow-2xl p-6 space-y-6">
+        <header class="text-center border-b pb-4">
+            <h1 class="text-3xl font-extrabold text-gray-800">放物運動シミュレーター</h1>
+            <p class="text-gray-600 mt-1">角度 ($\theta$) と時間 ($t$) を調整して、物理運動を視覚化します。</p>
+        </header>
+
+        <!-- メッセージボックス (未使用だが互換性のため残す) -->
+        <div id="messageBox" class="hidden">
+            <p id="messageText"></p>
+            <button id="closeMessageButton"></button>
+        </div>
+
+        <div class="flex flex-col lg:flex-row gap-6">
+            <!-- コントロールパネル -->
+            <div class="lg:w-1/3 p-4 bg-gray-50 rounded-lg shadow-inner space-y-4">
+                <h2 class="text-xl font-semibold text-gray-700 mb-4 border-b pb-2">操作パネル</h2>
+
+                <!-- 固定パラメータ表示 -->
+                <div class="flex justify-between items-center text-md font-medium p-3 bg-gray-200 text-gray-700 rounded-lg shadow-inner">
+                    <span>固定初速 ($V_0$):</span>
+                    <span class="font-bold text-xl text-red-600">50 m/s</span>
+                </div>
+                <div class="flex justify-between items-center text-md font-medium p-3 bg-gray-200 text-gray-700 rounded-lg shadow-inner">
+                    <span>重力加速度 ($g$):</span>
+                    <span class="font-bold text-xl text-red-600">9.8 m/s²</span>
+                </div>
+
+                <!-- 角度コントロール -->
+                <div class="space-y-2">
+                    <label for="angleInput" class="block text-sm font-medium text-gray-700 flex justify-between">
+                        <span>角度 ($\theta$): <span id="angleValue">45°</span></span>
+                        <span class="text-xs text-gray-500">15° ~ 90°</span>
+                    </label>
+                    <input type="range" id="angleInput" min="15" max="90" value="45" step="1" class="w-full">
+                </div>
+
+                <!-- 時間コントロール (シークバー) -->
+                <div class="space-y-2 pt-4 border-t border-gray-300">
+                    <label for="timeSlider" class="block text-sm font-bold text-gray-700 flex justify-between">
+                        <span>時間 ($t$): <span id="timeValue" class="font-mono text-lg text-blue-600">0.00</span> s</span>
+                    </label>
+                    <input type="range" id="timeSlider" min="0" max="10" value="0" step="0.01" class="w-full">
+                </div>
+                
+                <!-- 再生/一時停止/リセットボタン -->
+                <div class="flex flex-wrap gap-2 mt-4">
+                    <button id="toggleButton" class="w-[calc(50%-4px)] py-3 px-3 bg-green-600 hover:bg-green-700 text-white font-bold rounded-xl shadow-lg transition duration-300">
+                        ▶️ 再生
+                    </button>
+                    <button id="reverseButton" class="w-[calc(50%-4px)] py-3 px-3 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-lg transition duration-300">
+                        順再生
+                    </button>
+                    <button id="resetButton" class="w-full py-3 px-3 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl shadow-lg transition duration-300">
+                        🔄 軌跡をリセット
+                    </button>
+                </div>
+            </div>
+
+            <!-- ゲームキャンバス -->
+            <div class="lg:w-2/3 flex items-center justify-center">
+                <canvas id="gameCanvas" width="700" height="450"></canvas>
+            </div>
+        </div>
+    </div>
+</body>
+</html>
